@@ -27,6 +27,13 @@ COLOURS = {
 }
 
 
+# Ink for the hover rule, and the surface colour used as a ring around hover dots.
+THEME = {
+    "light": {"ink": "#191919", "surface": "#ffffff"},
+    "dark": {"ink": "#efefef", "surface": "#191919"},
+}
+
+
 def rands(amount: float) -> str:
     return f"R{amount:,.2f}"
 
@@ -54,15 +61,20 @@ def balance_points(loan: Loan, label: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def balance_chart(data: pd.DataFrame, colours: dict) -> alt.LayerChart:
+def balance_chart(data: pd.DataFrame, colours: dict, height: int = 380,
+                  x_max: float = None, y_max: float = None) -> alt.LayerChart:
+    """Balance over time. Pass x_max / y_max to fix the axes, so several charts share a scale."""
     series = list(data["Loan"].unique())
     colour = alt.Color(
         "Loan:N",
         scale=alt.Scale(domain=series, range=[colours[s] for s in series]),
         legend=alt.Legend(orient="top", title=None) if len(series) > 1 else None,
     )
-    x = alt.X("Year:Q", title="Years", axis=alt.Axis(grid=False, tickMinStep=1))
-    y = alt.Y("Balance:Q", title="Outstanding balance (R)", axis=alt.Axis(format="~s", gridOpacity=0.3))
+    x_scale = alt.Scale(domain=[0, x_max], nice=False) if x_max else alt.Undefined
+    y_scale = alt.Scale(domain=[0, y_max]) if y_max else alt.Undefined
+    x = alt.X("Year:Q", title="Years", scale=x_scale, axis=alt.Axis(grid=False, tickMinStep=1))
+    y = alt.Y("Balance:Q", title="Outstanding balance (R)", scale=y_scale,
+              axis=alt.Axis(format="~s", gridOpacity=0.3))
 
     lines = alt.Chart(data).mark_line(strokeWidth=2).encode(x=x, y=y, color=colour)
 
@@ -71,13 +83,13 @@ def balance_chart(data: pd.DataFrame, colours: dict) -> alt.LayerChart:
     targets = alt.Chart(data).mark_point(size=200, opacity=0).encode(x=x, y=y).add_params(hover)
     rule = (
         alt.Chart(data)
-        .mark_rule(strokeWidth=1, opacity=0.5)
+        .mark_rule(strokeWidth=1, opacity=0.5, color=THEME[mode]["ink"])
         .encode(x=x)
         .transform_filter(hover)
     )
     dots = (
         alt.Chart(data)
-        .mark_point(filled=True, size=80, stroke="white", strokeWidth=2)
+        .mark_point(filled=True, size=80, stroke=THEME[mode]["surface"], strokeWidth=2)
         .encode(
             x=x,
             y=y,
@@ -90,7 +102,7 @@ def balance_chart(data: pd.DataFrame, colours: dict) -> alt.LayerChart:
         )
         .transform_filter(hover)
     )
-    return (lines + targets + rule + dots).properties(height=380)
+    return (lines + targets + rule + dots).properties(height=height)
 
 
 def schedule_table(loan: Loan) -> pd.DataFrame:
@@ -105,72 +117,341 @@ def schedule_table(loan: Loan) -> pd.DataFrame:
     })
 
 
+def build_loans(principal: float, years: int, rate: float, per_year: int, extra_percent: float):
+    """The standard loan, and the same loan with an extra payment of `extra_percent` of its own instalment."""
+    standard = Loan(principal, years, rate, per_year)
+    extra = standard.payment_size() * extra_percent / 100
+    loan = Loan(principal, years, rate, per_year, extra_payment=extra)
+    return standard, loan
+
+
+def balance_data(standard: Loan, loan: Loan) -> pd.DataFrame:
+    if loan.extra_payment > 0:
+        return pd.concat([balance_points(standard, "Standard"), balance_points(loan, "With extra")])
+    return balance_points(standard, "Standard")
+
+
+def per_rand_text(loan: Loan, standard: Loan) -> tuple[str, str]:
+    """'Repaid per R1 borrowed': the figure, and a sentence explaining it."""
+    per_rand = loan.repaid_per_rand_borrowed()
+    explanation = (f"For every R1 you borrow, you pay back R{per_rand:.2f} in total: "
+                   f"the R1 itself plus R{per_rand - 1:.2f} in interest.")
+    if loan.extra_payment > 0:
+        explanation += f" Without the extra payment it would be R{standard.repaid_per_rand_borrowed():.2f}."
+    return f"R{per_rand:.2f}", explanation
+
+
+def extra_return_text(loan: Loan) -> tuple[str, str]:
+    """'Interest saved per R1 extra': the figure, and a sentence explaining it."""
+    ratio = loan.interest_saved_per_rand_extra()
+    if ratio is None:
+        return "–", "Add an extra payment to see how much interest each extra rand saves."
+    return (f"R{ratio:.2f}",
+            f"Every R1 you pay on top of the standard instalment saves you R{ratio:.2f} in interest "
+            f"(R{loan.interest_saved():,.0f} saved for R{loan.total_extra_paid():,.0f} paid extra in total).")
+
+
 # ---------------------------------------------------------------------------- page
 st.set_page_config(page_title="Home loan calculator", layout="wide")
-st.title("Home loan calculator")
-st.caption("Repayments in arrears. The interest rate is a nominal annual rate, compounded as often as "
-           "payments are made (e.g. compounded monthly for monthly payments).")
+
+if "page" not in st.session_state:
+    st.session_state.page = "calculator"
 
 with st.sidebar:
     st.header("Your loan")
     principal = st.number_input("Loan amount (R)", min_value=1_000.0, value=1_600_000.0, step=50_000.0, format="%.2f")
     rate_percent = st.number_input("Interest rate (% per year)", min_value=0.0, max_value=100.0, value=11.75, step=0.25, format="%.2f")
-    years = st.number_input("Term (years)", min_value=1, max_value=40, value=20, step=1)
+    years = int(st.number_input("Term (years)", min_value=1, max_value=40, value=20, step=1))
     frequency = st.selectbox("Payment frequency", list(FREQUENCIES))
     per_year, period = FREQUENCIES[frequency]
     extra_percent = st.number_input("Extra payment (% of instalment)", min_value=0.0, value=10.0, step=5.0, format="%.1f",
                                     help="Paid on top of every instalment, e.g. 10% pays 1.1 times the standard instalment.")
 
+rate = rate_percent / 100
+mode = "dark" if st.context.theme.type == "dark" else "light"
+
 try:
-    standard = Loan(principal, int(years), rate_percent / 100, per_year)
-    extra = standard.payment_size() * extra_percent / 100
-    loan = Loan(principal, int(years), rate_percent / 100, per_year, extra_payment=extra)
+    standard, loan = build_loans(principal, years, rate, per_year, extra_percent)
     n_payments = loan.number_of_payments()
     n_standard = standard.number_of_payments()
-    total_interest = loan.total_interest()
-    interest_saved = loan.interest_saved()
 except ValueError as error:
     st.error(f"Can't calculate this loan: {error}")
     st.stop()
 
-st.sidebar.caption(f"= {rands(extra)} extra per {period}")
+st.sidebar.caption(f"= {rands(loan.extra_payment)} extra per {period}")
 
-# Headline figures
-c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("Standard instalment", rands(loan.payment_size()))
-c2.metric(f"You pay each {period}", rands(loan.actual_payment))
-payments_saved = n_standard - n_payments
-c3.metric(
-    "Paid off in",
-    years_and_months(n_payments, per_year),
-    delta=f"{years_and_months(payments_saved, per_year)} sooner" if payments_saved else None,
-)
-c3.caption(f"{n_payments:,} payments")
-c4.metric("Total interest", rands(total_interest))
-c5.metric("Interest saved", rands(interest_saved))
 
-# Balance over time
-st.subheader("Outstanding balance over time")
-mode = "dark" if st.context.theme.type == "dark" else "light"
-if extra > 0:
-    data = pd.concat([balance_points(standard, "Standard"), balance_points(loan, "With extra")])
+def calculator_page():
+    st.title("Home loan calculator")
+    st.caption("Repayments in arrears. The interest rate is a nominal annual rate, compounded as often as "
+               "payments are made (e.g. compounded monthly for monthly payments).")
+
+    b1, b2, _ = st.columns([1, 1, 2])
+    if b1.button("Compare different starting principals", width="stretch"):
+        st.session_state.page = "compare"
+        st.rerun()
+    if b2.button("Compare different interest rates", width="stretch"):
+        st.session_state.page = "compare_rates"
+        st.rerun()
+
+    # Headline figures
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("Standard instalment", rands(loan.payment_size()))
+    c2.metric(f"You pay each {period}", rands(loan.actual_payment))
+    payments_saved = n_standard - n_payments
+    c3.metric(
+        "Paid off in",
+        years_and_months(n_payments, per_year),
+        delta=f"{years_and_months(payments_saved, per_year)} sooner" if payments_saved else None,
+    )
+    c3.caption(f"{n_payments:,} payments")
+    c4.metric("Total interest", rands(loan.total_interest()))
+    c5.metric("Interest saved", rands(loan.interest_saved()))
+
+    # Balance over time
+    st.subheader("Outstanding balance over time")
+    s1, s2 = st.columns(2)
+    value, explanation = per_rand_text(loan, standard)
+    s1.metric("Repaid per R1 borrowed", value)
+    s1.caption(explanation)
+    value, explanation = extra_return_text(loan)
+    s2.metric("Interest saved per R1 extra", value)
+    s2.caption(explanation)
+    st.altair_chart(balance_chart(balance_data(standard, loan), COLOURS[mode]), width="stretch")
+
+    # Full schedule
+    st.subheader("Repayment schedule")
+    table = schedule_table(loan)
+    money_columns = ["Opening balance", "Interest", "Principal", "Payment", "Closing balance"]
+    st.dataframe(
+        table,
+        hide_index=True,
+        width="stretch",
+        column_config={col: st.column_config.NumberColumn(format="R %.2f") for col in money_columns},
+    )
+    st.download_button(
+        "Download schedule as CSV",
+        table.to_csv(index=False).encode("utf-8"),
+        file_name="repayment_schedule.csv",
+        mime="text/csv",
+    )
+
+
+def make_case(card_title: str, table_label: str, case_principal: float, case_rate: float,
+              is_yours: bool = False) -> dict:
+    """One loan to compare: its standard and with-extra versions, plus labels for the card and table."""
+    case_standard, case_loan = build_loans(case_principal, years, case_rate, per_year, extra_percent)
+    return {
+        "card_title": card_title,
+        "is_yours": is_yours,
+        "table_label": table_label,
+        "standard": case_standard,
+        "loan": case_loan,
+        "n_payments": case_loan.number_of_payments(),
+        "n_standard": case_standard.number_of_payments(),
+    }
+
+
+# Diverging colours for the scenario lines: blue for scenarios below yours, red for scenarios
+# above, darker the further from yours. Your own loan is a neutral dark (light) ink line.
+# Arms are listed from nearest to furthest from your loan.
+DIVERGING = {
+    "light": {"below": ["#84b9f3", "#257de0", "#0f4a96"], "yours": "#191919",
+              "above": ["#f4a0a0", "#ec4647", "#a32021"]},
+    "dark": {"below": ["#9dc8f7", "#338ced", "#1757ac"], "yours": "#efefef",
+             "above": ["#f6b0b0", "#eb6263", "#b52a2b"]},
+}
+
+
+def arm_steps(arm: list[str], k: int) -> list[str]:
+    """k colours from one arm, nearest first, spread as far apart as possible."""
+    if k == 1:
+        return [arm[1]]
+    if k == 2:
+        return [arm[0], arm[2]]
+    return arm[:k]
+
+
+def scenario_colours(cases: list[dict]) -> list[str]:
+    """A colour per case, in the same order as `cases` (lowest to highest, yours in between)."""
+    palette = DIVERGING[mode]
+    yours = next(i for i, case in enumerate(cases) if case["is_yours"])
+    below = arm_steps(palette["below"], yours)[::-1] if yours else []      # furthest first
+    above = arm_steps(palette["above"], len(cases) - yours - 1) if yours < len(cases) - 1 else []
+    return below + [palette["yours"]] + above
+
+
+def scenarios_chart(cases: list[dict]) -> alt.LayerChart:
+    """One line per scenario: the balance with the extra payment. Your own loan is drawn thicker."""
+    frames = []
+    for case in cases:
+        points = balance_points(case["loan"], case["table_label"])
+        points["Yours"] = case["is_yours"]
+        frames.append(points)
+    data = pd.concat(frames)
+    order = [case["table_label"] for case in cases]
+
+    colour = alt.Color("Loan:N", sort=order, title=None,
+                       scale=alt.Scale(domain=order, range=scenario_colours(cases)),
+                       legend=alt.Legend(orient="top", direction="horizontal"))
+    width = alt.condition(alt.datum.Yours, alt.value(3.5), alt.value(1.75))
+    x_max = max([years] + [case["n_payments"] / per_year for case in cases])
+    x = alt.X("Year:Q", title="Years", scale=alt.Scale(domain=[0, x_max], nice=False),
+              axis=alt.Axis(grid=False, tickMinStep=1))
+    y = alt.Y("Balance:Q", title="Outstanding balance (R)", axis=alt.Axis(format="~s", gridOpacity=0.3))
+
+    lines = alt.Chart(data).mark_line().encode(x=x, y=y, color=colour, strokeWidth=width, detail="Loan:N")
+
+    hover = alt.selection_point(nearest=True, on="pointerover", fields=["Year"], empty=False)
+    targets = alt.Chart(data).mark_point(size=200, opacity=0).encode(x=x, y=y).add_params(hover)
+    rule = (alt.Chart(data).mark_rule(strokeWidth=1, opacity=0.5, color=THEME[mode]["ink"])
+            .encode(x=x).transform_filter(hover))
+    dots = (
+        alt.Chart(data)
+        .mark_point(filled=True, size=70, stroke=THEME[mode]["surface"], strokeWidth=2)
+        .encode(
+            x=x, y=y, color=colour,
+            tooltip=[
+                alt.Tooltip("Loan:N", title="Scenario"),
+                alt.Tooltip("Year:Q", format=".2f", title="Year"),
+                alt.Tooltip("Balance:Q", format=",.2f", title="Balance (R)"),
+            ],
+        )
+        .transform_filter(hover)
+    )
+    return (lines + targets + rule + dots).properties(height=420)
+
+
+def scenario_details(case: dict):
+    """The full card for one scenario: statistics, standard-vs-extra chart and key figures."""
+    case_loan = case["loan"]
+    with st.container(border=True):
+        st.markdown(f"**{case['card_title']}**")
+        left, right = st.columns([2, 1])
+        with left:
+            chart = balance_chart(balance_data(case["standard"], case_loan), COLOURS[mode],
+                                  height=320, x_max=max(years, case["n_payments"] / per_year))
+            st.altair_chart(chart, width="stretch")
+        with right:
+            value, explanation = per_rand_text(case_loan, case["standard"])
+            st.metric("Repaid per R1 borrowed", value)
+            st.caption(explanation)
+            value, explanation = extra_return_text(case_loan)
+            st.metric("Saved per R1 extra", value)
+            st.caption(explanation)
+            saved = case["n_standard"] - case["n_payments"]
+            st.markdown(
+                f"You pay: **{rands(case_loan.actual_payment)}** per {period} "
+                f"(standard instalment {rands(case_loan.payment_size())})  \n"
+                f"Paid off in: **{years_and_months(case['n_payments'], per_year)}**"
+                + (f" ({years_and_months(saved, per_year)} sooner)" if saved else "") + "  \n"
+                f"Interest saved: **{rands(case_loan.interest_saved())}**"
+            )
+
+
+def show_comparison(cases: list[dict], label_column: str):
+    """One combined chart of all scenarios, the summary table, then details for a chosen scenario."""
+    st.subheader("Outstanding balance")
+    yours_colour = "white" if mode == "dark" else "black"
+    st.caption(f"Your own loan is the thick {yours_colour} line. Blue lines are below yours, red lines above, "
+               "darker the further away. Hover over the chart to read off the balances.")
+    st.altair_chart(scenarios_chart(cases), width="stretch")
+
+    st.subheader("Summary")
+    rows = []
+    for case in cases:
+        case_loan = case["loan"]
+        rows.append({
+            label_column: case["table_label"],
+            "Loan amount": case_loan.principal_amount,
+            "Interest rate": f"{case_loan.nominal_rate * 100:.2f}%",
+            f"Standard instalment per {period}": case_loan.payment_size(),
+            f"You pay per {period}": case_loan.actual_payment,
+            "Paid off in": years_and_months(case["n_payments"], per_year),
+            "Total interest": case_loan.total_interest(),
+            "Interest saved": case_loan.interest_saved(),
+            "Repaid per R1 borrowed": case_loan.repaid_per_rand_borrowed(),
+            "Saved per R1 extra": case_loan.interest_saved_per_rand_extra(),
+        })
+    money = ["Loan amount", f"Standard instalment per {period}", f"You pay per {period}",
+             "Total interest", "Interest saved",
+             "Repaid per R1 borrowed", "Saved per R1 extra"]
+    st.dataframe(
+        pd.DataFrame(rows),
+        hide_index=True,
+        width="stretch",
+        column_config={col: st.column_config.NumberColumn(format="R %.2f") for col in money},
+    )
+
+    st.subheader("Details for one scenario")
+    labels = [case["table_label"] for case in cases]
+    default = next((case["table_label"] for case in cases if case["is_yours"]), labels[0])
+    chosen = st.segmented_control("Scenario", labels, default=default, label_visibility="collapsed",
+                                  key=f"details_{label_column}")
+    chosen = chosen or default   # clicking the selected option again clears it; fall back to yours
+    scenario_details(next(case for case in cases if case["table_label"] == chosen))
+
+
+def back_button():
+    if st.button("Back to calculator"):
+        st.session_state.page = "calculator"
+        st.rerun()
+
+
+STAT_EXPLANATION = ("**Repaid per R1 borrowed** is the total you pay back for every R1 of loan (loan + interest). "
+                    "**Saved per R1 extra** is the interest saved for every R1 paid on top of the standard instalment.")
+
+
+def compare_page():
+    back_button()
+    st.title("Compare different starting principals")
+    st.caption(f"The same rate, term, frequency and extra payment ({extra_percent:g}% of each loan's own "
+               f"instalment), applied to 80%, 90%, 100%, 110% and 120% of {rands(principal)}.")
+    st.caption(STAT_EXPLANATION + " Both are the same for all five amounts: with the extra set as a % of each "
+               "loan's own instalment, every payment scales with the loan amount, so these ratios don't change.")
+
+    cases = [
+        make_case(f"{factor:.0%} of the amount: {rands(principal * factor)}", f"{factor:.0%}",
+                  principal * factor, rate, is_yours=(factor == 1.0))
+        for factor in [0.8, 0.9, 1.0, 1.1, 1.2]
+    ]
+    show_comparison(cases, "Share of amount")
+
+
+RATE_CHANGES = [-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0]   # percentage points
+
+
+def compare_rates_page():
+    back_button()
+    st.title("Compare different interest rates")
+    st.caption(f"The same loan amount ({rands(principal)}), term, frequency and extra payment "
+               f"({extra_percent:g}% of each rate's own standard instalment), at rates from 2 percentage points "
+               f"below to 2 above your rate of {rate_percent:.2f}%. Each rate has its own standard instalment, "
+               f"worked out to repay the loan over the full term.")
+    st.caption(STAT_EXPLANATION)
+
+    cases = []
+    skipped = []
+    for change in RATE_CHANGES:
+        case_rate_percent = rate_percent + change
+        if case_rate_percent < 0:
+            skipped.append(f"{change:+g}%")
+            continue
+        if change == 0:
+            title = f"Your rate: {case_rate_percent:.2f}%"
+        else:
+            title = f"{case_rate_percent:.2f}% ({change:+g} percentage points)"
+        cases.append(make_case(title, "Your rate" if change == 0 else f"{change:+g}%",
+                               principal, case_rate_percent / 100, is_yours=(change == 0)))
+    if skipped:
+        st.caption(f"Left out because the rate would be below 0%: {', '.join(skipped)}.")
+
+    show_comparison(cases, "Change in rate")
+
+
+if st.session_state.page == "compare":
+    compare_page()
+elif st.session_state.page == "compare_rates":
+    compare_rates_page()
 else:
-    data = balance_points(standard, "Standard")
-st.altair_chart(balance_chart(data, COLOURS[mode]), width="stretch")
-
-# Full schedule
-st.subheader("Repayment schedule")
-table = schedule_table(loan)
-money_columns = ["Opening balance", "Interest", "Principal", "Payment", "Closing balance"]
-st.dataframe(
-    table,
-    hide_index=True,
-    width="stretch",
-    column_config={col: st.column_config.NumberColumn(format="R %.2f") for col in money_columns},
-)
-st.download_button(
-    "Download schedule as CSV",
-    table.to_csv(index=False).encode("utf-8"),
-    file_name="repayment_schedule.csv",
-    mime="text/csv",
-)
+    calculator_page()

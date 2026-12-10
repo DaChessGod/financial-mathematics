@@ -83,44 +83,6 @@ class Loan:
         return(len(schedule))
 
 
-#Returns npv of the loan from the lender's side at a given rate PER PAYMENT PERIOD
-    def npv(self, period_rate: float):
-        """NPV to the lender: pay out the principal at time 0, receive each scheduled payment,
-        all discounted at `period_rate` (per payment period, e.g. per month for a monthly loan)."""
-        schedule = self.specified_schedule()
-        total = -self.principal_amount
-        for row in schedule:
-            total = total + row["total payment"] / (1 + period_rate) ** row["time"]
-        return(total)
-
-#Returns annual effective irr of loan purchase
-    def irr(self):
-        """Annual effective IRR: the rate at which the PV of all payments equals the amount lent.
-
-        Found by bisection on the per-period rate, then converted to an annual effective rate.
-        """
-        # At 0% the payments are worth their full face value, which is at least the principal,
-        # so NPV(0) >= 0. Raise the upper rate until NPV turns negative: the IRR is in between.
-        low = 0.0
-        high = 1.0
-        while self.npv(high) > 0:
-            high = high * 2 #Larger interest rate decreases NPV, so 
-                        #we expected high*2 to decrease NPV. So we keep
-                        #increasing high until NPV turns negative          
-
-        # Bisection: halve the interval, keeping the half where NPV changes sign.
-        for i in range(200):
-            middle = (low + high) / 2
-            if self.npv(middle) > 0:
-                low = middle
-            else:
-                high = middle
-            if high - low < 1e-12:
-                break
-
-        period_rate = (low + high) / 2
-        return((1 + period_rate) ** self.payments_per_year - 1)
-
     def total_interest(self):
         schedule = self.specified_schedule()
         total_interest = 0
@@ -132,6 +94,30 @@ class Loan:
     def interest_saved(self):
         standard_loan = Loan(self.principal_amount, self.number_of_years, self.nominal_rate, self.payments_per_year,0)
         return(standard_loan.total_interest() - self.total_interest())
+
+#Total of all payments made over the life of the loan (loan amount + all interest)
+    def total_repaid(self):
+        return(self.principal_amount + self.total_interest())
+
+#For every R1 borrowed, how many rand are paid back in total (e.g. 2.60 = R1 of loan + R1.60 interest)
+    def repaid_per_rand_borrowed(self):
+        return(self.total_repaid() / self.principal_amount)
+
+#Total paid above the standard instalment. The final payment can be smaller than the standard
+#instalment, so only the part of each payment above the standard instalment counts as extra.
+    def total_extra_paid(self):
+        standard = self.payment_size()
+        total_extra = 0
+        for row in self.specified_schedule():
+            total_extra += max(row["total payment"] - standard, 0)
+        return(total_extra)
+
+#Interest saved for every R1 of extra payments (None when there is no extra payment)
+    def interest_saved_per_rand_extra(self):
+        extra_paid = self.total_extra_paid()
+        if extra_paid == 0:
+            return(None)
+        return(self.interest_saved() / extra_paid)
     
 
         
