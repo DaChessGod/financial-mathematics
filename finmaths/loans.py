@@ -73,7 +73,3 @@ class Loan:
         return(total_interest)
 
 
-toetsloan = Loan(100000, 0.05, 20)
-print(f"payment = {toetsloan.payment}")
-print(f"total interest = {toetsloan.total_interest()}")
-print(f"Schedule:  {toetsloan.schedule()}")

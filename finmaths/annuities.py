@@ -3,7 +3,6 @@
 Notation: a_n = annuity-immediate (payments at the END of years 1..n),
           ä_n = annuity-due (payments at the START of years 1..n).
 """
-from .interest import discount   # the dot means "from this same package"
 
 
 def annuity_immediate(n: int, rate: float) -> float:
