@@ -28,9 +28,8 @@ class Loan:
         """What the borrower really pays each period: the standard instalment plus any extra."""
         return(self.payment_size() + self.extra_payment)
 
-    def specified_schedule(self, payment_size:float = None):
-        if payment_size is None:
-            payment_size = self.actual_payment
+    def specified_schedule(self):
+        payment_size = self.actual_payment
 
         if payment_size <= self.principal_amount * self.nominal_rate/ self.payments_per_year:
             raise ValueError("The payment is too small to cover the interest, and hence will not repay the loan")
@@ -78,10 +77,68 @@ class Loan:
                           })
         return(schedule)
 
-#Calculates the number of payments to pay off the loan with a specific payment_size
-    def number_of_payments(self, payment_size:float = None): 
-        schedule = self.specified_schedule(payment_size)
+#Calculates the number of payments to pay off the loan at its actual payment (standard + extra)
+    def number_of_payments(self): 
+        schedule = self.specified_schedule()
         return(len(schedule))
+
+
+#Returns npv of the loan from the lender's side at a given rate PER PAYMENT PERIOD
+    def npv(self, period_rate: float):
+        """NPV to the lender: pay out the principal at time 0, receive each scheduled payment,
+        all discounted at `period_rate` (per payment period, e.g. per month for a monthly loan)."""
+        schedule = self.specified_schedule()
+        total = -self.principal_amount
+        for row in schedule:
+            total = total + row["total payment"] / (1 + period_rate) ** row["time"]
+        return(total)
+
+#Returns annual effective irr of loan purchase
+    def irr(self):
+        """Annual effective IRR: the rate at which the PV of all payments equals the amount lent.
+
+        Found by bisection on the per-period rate, then converted to an annual effective rate.
+        """
+        # At 0% the payments are worth their full face value, which is at least the principal,
+        # so NPV(0) >= 0. Raise the upper rate until NPV turns negative: the IRR is in between.
+        low = 0.0
+        high = 1.0
+        while self.npv(high) > 0:
+            high = high * 2 #Larger interest rate decreases NPV, so 
+                        #we expected high*2 to decrease NPV. So we keep
+                        #increasing high until NPV turns negative          
+
+        # Bisection: halve the interval, keeping the half where NPV changes sign.
+        for i in range(200):
+            middle = (low + high) / 2
+            if self.npv(middle) > 0:
+                low = middle
+            else:
+                high = middle
+            if high - low < 1e-12:
+                break
+
+        period_rate = (low + high) / 2
+        return((1 + period_rate) ** self.payments_per_year - 1)
+
+    def total_interest(self):
+        schedule = self.specified_schedule()
+        total_interest = 0
+        for i in range(0, len(schedule)):
+            total_interest += schedule[i]["interest_paid"]
+        return(total_interest)
+
+
+    def interest_saved(self):
+        standard_loan = Loan(self.principal_amount, self.number_of_years, self.nominal_rate, self.payments_per_year,0)
+        return(standard_loan.total_interest() - self.total_interest())
+    
+
+
+        
+
+
+
 
 
 
