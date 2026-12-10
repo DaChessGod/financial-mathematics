@@ -164,7 +164,7 @@ with st.sidebar:
     years = int(st.number_input("Term (years)", min_value=1, max_value=40, value=20, step=1))
     frequency = st.selectbox("Payment frequency", list(FREQUENCIES))
     per_year, period = FREQUENCIES[frequency]
-    extra_percent = st.number_input("Extra payment (% of instalment)", min_value=0.0, value=10.0, step=5.0, format="%.1f",
+    extra_percent = st.number_input("Extra payment (% of instalment)", min_value=0.0, value=10.0, step=1.0, format="%.1f",
                                     help="Paid on top of every instalment, e.g. 10% pays 1.1 times the standard instalment.")
 
 rate = rate_percent / 100
@@ -186,12 +186,15 @@ def calculator_page():
     st.caption("Repayments in arrears. The interest rate is a nominal annual rate, compounded as often as "
                "payments are made (e.g. compounded monthly for monthly payments).")
 
-    b1, b2, _ = st.columns([1, 1, 2])
+    b1, b2, b3, _ = st.columns([1, 1, 1, 1])
     if b1.button("Compare different starting principals", width="stretch"):
         st.session_state.page = "compare"
         st.rerun()
     if b2.button("Compare different interest rates", width="stretch"):
         st.session_state.page = "compare_rates"
+        st.rerun()
+    if b3.button("Compare different terms", width="stretch"):
+        st.session_state.page = "compare_terms"
         st.rerun()
 
     # Headline figures
@@ -238,12 +241,15 @@ def calculator_page():
 
 
 def make_case(card_title: str, table_label: str, case_principal: float, case_rate: float,
-              is_yours: bool = False) -> dict:
-    """One loan to compare: its standard and with-extra versions, plus labels for the card and table."""
-    case_standard, case_loan = build_loans(case_principal, years, case_rate, per_year, extra_percent)
+              side: int, case_years: int = None) -> dict:
+    """One loan to compare: its standard and with-extra versions, plus labels for the card and table.
+    `side` is -1 / 0 / +1 for below / equal to / above your own loan (it sets the line colour)."""
+    case_years = years if case_years is None else case_years
+    case_standard, case_loan = build_loans(case_principal, case_years, case_rate, per_year, extra_percent)
     return {
         "card_title": card_title,
-        "is_yours": is_yours,
+        "is_yours": side == 0,
+        "side": side,
         "table_label": table_label,
         "standard": case_standard,
         "loan": case_loan,
@@ -256,29 +262,32 @@ def make_case(card_title: str, table_label: str, case_principal: float, case_rat
 # above, darker the further from yours. Your own loan is a neutral dark (light) ink line.
 # Arms are listed from nearest to furthest from your loan.
 DIVERGING = {
-    "light": {"below": ["#84b9f3", "#257de0", "#0f4a96"], "yours": "#191919",
-              "above": ["#f4a0a0", "#ec4647", "#a32021"]},
-    "dark": {"below": ["#9dc8f7", "#338ced", "#1757ac"], "yours": "#efefef",
-             "above": ["#f6b0b0", "#eb6263", "#b52a2b"]},
+    "light": {"below": ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#0f4a96"], "yours": "#191919",
+              "above": ["#f4a0a0", "#f07373", "#ec4647", "#c8302f", "#a32021"]},
+    "dark": {"below": ["#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac"], "yours": "#efefef",
+             "above": ["#f6b0b0", "#f08a8a", "#eb6263", "#d04546", "#b52a2b"]},
 }
 
 
 def arm_steps(arm: list[str], k: int) -> list[str]:
     """k colours from one arm, nearest first, spread as far apart as possible."""
+    if k == 0:
+        return []
     if k == 1:
-        return [arm[1]]
-    if k == 2:
-        return [arm[0], arm[2]]
-    return arm[:k]
+        return [arm[len(arm) // 2]]
+    return [arm[round(i * (len(arm) - 1) / (k - 1))] for i in range(k)]
 
 
 def scenario_colours(cases: list[dict]) -> list[str]:
-    """A colour per case, in the same order as `cases` (lowest to highest, yours in between)."""
+    """A colour per case, in the same order as `cases` (lowest to highest). Cases below yours are
+    blue, above yours red, yours (if it is one of the cases) neutral."""
     palette = DIVERGING[mode]
-    yours = next(i for i, case in enumerate(cases) if case["is_yours"])
-    below = arm_steps(palette["below"], yours)[::-1] if yours else []      # furthest first
-    above = arm_steps(palette["above"], len(cases) - yours - 1) if yours < len(cases) - 1 else []
-    return below + [palette["yours"]] + above
+    n_below = sum(1 for case in cases if case["side"] < 0)
+    n_above = sum(1 for case in cases if case["side"] > 0)
+    below = arm_steps(palette["below"], n_below)[::-1]      # furthest first
+    above = arm_steps(palette["above"], n_above)
+    middle = [palette["yours"]] if any(case["is_yours"] for case in cases) else []
+    return below + middle + above
 
 
 def scenarios_chart(cases: list[dict]) -> alt.LayerChart:
@@ -295,7 +304,7 @@ def scenarios_chart(cases: list[dict]) -> alt.LayerChart:
                        scale=alt.Scale(domain=order, range=scenario_colours(cases)),
                        legend=alt.Legend(orient="top", direction="horizontal"))
     width = alt.condition(alt.datum.Yours, alt.value(3.5), alt.value(1.75))
-    x_max = max([years] + [case["n_payments"] / per_year for case in cases])
+    x_max = max(max(case["loan"].number_of_years, case["n_payments"] / per_year) for case in cases)
     x = alt.X("Year:Q", title="Years", scale=alt.Scale(domain=[0, x_max], nice=False),
               axis=alt.Axis(grid=False, tickMinStep=1))
     y = alt.Y("Balance:Q", title="Outstanding balance (R)", axis=alt.Axis(format="~s", gridOpacity=0.3))
@@ -330,7 +339,7 @@ def scenario_details(case: dict):
         left, right = st.columns([2, 1])
         with left:
             chart = balance_chart(balance_data(case["standard"], case_loan), COLOURS[mode],
-                                  height=320, x_max=max(years, case["n_payments"] / per_year))
+                                  height=320, x_max=max(case_loan.number_of_years, case["n_payments"] / per_year))
             st.altair_chart(chart, width="stretch")
         with right:
             value, explanation = per_rand_text(case_loan, case["standard"])
@@ -353,8 +362,12 @@ def show_comparison(cases: list[dict], label_column: str):
     """One combined chart of all scenarios, the summary table, then details for a chosen scenario."""
     st.subheader("Outstanding balance")
     yours_colour = "white" if mode == "dark" else "black"
-    st.caption(f"Your own loan is the thick {yours_colour} line. Blue lines are below yours, red lines above, "
-               "darker the further away. Hover over the chart to read off the balances.")
+    if any(case["is_yours"] for case in cases):
+        st.caption(f"Your own loan is the thick {yours_colour} line. Blue lines are below yours, red lines "
+                   "above, darker the further away. Hover over the chart to read off the balances.")
+    else:
+        st.caption("Blue lines are below your own loan, red lines above, darker the further away. "
+                   "Hover over the chart to read off the balances.")
     st.altair_chart(scenarios_chart(cases), width="stretch")
 
     st.subheader("Summary")
@@ -412,7 +425,7 @@ def compare_page():
 
     cases = [
         make_case(f"{factor:.0%} of the amount: {rands(principal * factor)}", f"{factor:.0%}",
-                  principal * factor, rate, is_yours=(factor == 1.0))
+                  principal * factor, rate, side=(factor > 1) - (factor < 1))
         for factor in [0.8, 0.9, 1.0, 1.1, 1.2]
     ]
     show_comparison(cases, "Share of amount")
@@ -442,16 +455,40 @@ def compare_rates_page():
         else:
             title = f"{case_rate_percent:.2f}% ({change:+g} percentage points)"
         cases.append(make_case(title, "Your rate" if change == 0 else f"{change:+g}%",
-                               principal, case_rate_percent / 100, is_yours=(change == 0)))
+                               principal, case_rate_percent / 100, side=(change > 0) - (change < 0)))
     if skipped:
         st.caption(f"Left out because the rate would be below 0%: {', '.join(skipped)}.")
 
     show_comparison(cases, "Change in rate")
 
 
+COMPARE_TERMS = [10, 15, 20, 25, 30]   # years
+
+
+def compare_terms_page():
+    back_button()
+    st.title("Compare different terms")
+    st.caption(f"The same loan amount ({rands(principal)}), rate ({rate_percent:.2f}%), frequency and extra "
+               f"payment ({extra_percent:g}% of each term's own standard instalment), repaid over 10, 15, 20, "
+               f"25 or 30 years. A longer term means a lower instalment, but far more interest.")
+    st.caption(STAT_EXPLANATION)
+    if years not in COMPARE_TERMS:
+        st.caption(f"Your term of {years} years isn't one of the five, so no line is highlighted as yours.")
+
+    cases = []
+    for term in COMPARE_TERMS:
+        side = (term > years) - (term < years)
+        title = f"{term}-year term" + (" (your term)" if side == 0 else "")
+        cases.append(make_case(title, f"{term} years", principal, rate, side=side, case_years=term))
+
+    show_comparison(cases, "Term")
+
+
 if st.session_state.page == "compare":
     compare_page()
 elif st.session_state.page == "compare_rates":
     compare_rates_page()
+elif st.session_state.page == "compare_terms":
+    compare_terms_page()
 else:
     calculator_page()
