@@ -6,6 +6,11 @@ def annuity_arrears(nominal_rate: float, number_of_years: int, payments_per_year
         return((1-(1+effectiveAnnualRate)**-number_of_years)/(nominal_rate))
 
 
+# Rand amounts closer than half a cent are treated as equal. This absorbs floating point error, which
+# grows with the number of payments (e.g. ~1e-7 rand on a 10-year weekly loan of R1m).
+ROUNDING_TOLERANCE = 0.005
+
+
 class Loan:
     def __init__(self, principal_amount: float, number_of_years: int, nominal_rate: float, payments_per_year :int = 1,
                  extra_payment: float = 0):
@@ -35,7 +40,7 @@ class Loan:
             raise ValueError("The payment is too small to cover the interest, and hence will not repay the loan")
         else:
             schedule = list()
-            if payment_size >= self.principal_amount + self.principal_amount * self.nominal_rate/ self.payments_per_year:
+            if payment_size + ROUNDING_TOLERANCE >= self.principal_amount + self.principal_amount * self.nominal_rate/ self.payments_per_year:
                 interest_paid = self.principal_amount * self.nominal_rate/ self.payments_per_year
                 schedule.append({
                     "time" :1,
@@ -63,7 +68,10 @@ class Loan:
                 "closing_amount" : current_amount + interest_paid - payment_size
             })
             current_amount = schedule[i-1]["closing_amount"]
-            if (current_amount * (1+self.nominal_rate / self.payments_per_year)<= payment_size):
+            # The tolerance matters: for a standard loan the last full balance plus interest should equal the
+            # payment exactly, but floating point can leave it a fraction of a cent above. Without the
+            # tolerance the loop then makes one more full payment and adds an extra R0.00 row.
+            if (current_amount * (1+self.nominal_rate / self.payments_per_year) <= payment_size + ROUNDING_TOLERANCE):
                 flag = True
         i +=1
         interest_paid = current_amount * (self.nominal_rate / self.payments_per_year)
