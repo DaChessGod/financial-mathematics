@@ -134,7 +134,6 @@ class Loan:
         return(standard_loan.total_interest() - self.total_interest())
     
 
-
         
 
 
