@@ -1,20 +1,84 @@
-def annuityDue(rate, term):
-    if rate==0:
-        return(term)
+def annuity_arrears(nominal_rate: float, number_of_years: int, payments_per_year: int):
+    if nominal_rate==0:
+        return(number_of_years )
     else:
-        return((1-(1+rate)**-term)/(rate))
+        effectiveAnnualRate = (1+nominal_rate/payments_per_year)**payments_per_year-1
+        return((1-(1+effectiveAnnualRate)**-number_of_years)/(nominal_rate))
 
-print(annuityDue(0.05, 5))
 
-class loan:
-    def __init__(self, size: float, term: int, prime_rate: float, payments_per_year :int = 1):
-        self.size = size
-        self.term = term
-        self.prime_rate = prime_rate
+class Loan:
+    def __init__(self, principal_amount: float, number_of_years: int, nominal_rate: float, payments_per_year :int = 1):
+        self.principal_amount = principal_amount
+        self.number_of_years = number_of_years
+        self.nominal_rate = nominal_rate
         self.payments_per_year = payments_per_year
 
 
-    def payment_size():
-        pass
+    def payment_size(self):
+        return(self.principal_amount / (self.payments_per_year * 
+                                   annuity_arrears(self.nominal_rate, self.number_of_years,
+                                                    self.payments_per_year)))
+
+    def specified_schedule(self, payment_size:float = None):
+        if payment_size is None:
+            payment_size = self.payment_size()
+        else:
+            if payment_size <= self.principal_amount * self.nominal_rate/ self.payments_per_year:
+                raise ValueError("The payment is too small to cover the interest, and hence will not repay the loan")
+            else:
+                schedule = list()
+                if payment_size >= self.principal_amount + self.principal_amount * self.nominal_rate/ self.payments_per_year:
+                    interest_paid = self.principal_amount * self.nominal_rate/ self.payments_per_year
+                    schedule.append({
+                        "time" :1,
+                        "opening_amount": self.principal_amount,
+                        "interest_paid" :interest_paid ,
+                        "principal_paid" : self.principal_amount,
+                        "total payment": self.principal_amount+interest_paid,
+                        "closing_amount" : 0
+                    })
+                    return(schedule)
+
+        flag = False
+        current_amount = self.principal_amount
+        schedule = list()
+        i = 0
+        while (flag!= True):
+            i += 1 
+            interest_paid = current_amount * (self.nominal_rate / self.payments_per_year)
+            schedule.append({
+                "time" :i,
+                "opening_amount": current_amount,
+                "interest_paid" : interest_paid,
+                "principal_paid" : payment_size - interest_paid,
+                "total payment": payment_size,
+                "closing_amount" : current_amount + interest_paid - payment_size
+            })
+            current_amount = schedule[i-1]["closing_amount"]
+            if (current_amount * (1+self.nominal_rate / self.payments_per_year)<= payment_size):
+                flag = True
+        i +=1
+        interest_paid = current_amount * (self.nominal_rate / self.payments_per_year)
+        schedule.append({
+            "time": i,
+            "opening_amount": current_amount,
+            "interest_paid": interest_paid,
+            "principal_paid": current_amount ,
+            "total payment": current_amount + interest_paid,
+            "closing_amount": 0
+                          })
+        return(schedule)
+
+
+
+
+
+        
+
+
+
+
+
+    
 
     
