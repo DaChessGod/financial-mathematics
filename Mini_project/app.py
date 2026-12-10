@@ -50,12 +50,15 @@ def years_and_months(n_payments: int, payments_per_year: int) -> str:
 
 
 def balance_points(loan: Loan, label: str) -> pd.DataFrame:
-    """Outstanding balance after each payment, starting from the full loan at time 0."""
-    rows = [{"Year": 0.0, "Balance": loan.principal_amount, "Loan": label}]
+    """Outstanding balance and total interest paid so far after each payment, from time 0."""
+    rows = [{"Year": 0.0, "Balance": loan.principal_amount, "Interest": 0.0, "Loan": label}]
+    interest_so_far = 0.0
     for row in loan.specified_schedule():
+        interest_so_far += row["interest_paid"]
         rows.append({
             "Year": row["time"] / loan.payments_per_year,
             "Balance": row["closing_amount"],
+            "Interest": interest_so_far,
             "Loan": label,
         })
     return pd.DataFrame(rows)
@@ -186,7 +189,7 @@ def calculator_page():
     st.caption("Repayments in arrears. The interest rate is a nominal annual rate, compounded as often as "
                "payments are made (e.g. compounded monthly for monthly payments).")
 
-    b1, b2, b3, _ = st.columns([1, 1, 1, 1])
+    b1, b2, b3, b4, b5 = st.columns(5)
     if b1.button("Compare different starting principals", width="stretch"):
         st.session_state.page = "compare"
         st.rerun()
@@ -195,6 +198,12 @@ def calculator_page():
         st.rerun()
     if b3.button("Compare different terms", width="stretch"):
         st.session_state.page = "compare_terms"
+        st.rerun()
+    if b4.button("Compare payment frequencies", width="stretch"):
+        st.session_state.page = "compare_frequencies"
+        st.rerun()
+    if b5.button("Compare extra payments", width="stretch"):
+        st.session_state.page = "compare_extras"
         st.rerun()
 
     # Headline figures
@@ -241,13 +250,19 @@ def calculator_page():
 
 
 def make_case(card_title: str, table_label: str, case_principal: float, case_rate: float,
-              side: int, case_years: int = None) -> dict:
+              side: int, case_years: int = None, case_per_year: int = None,
+              case_extra_percent: float = None) -> dict:
     """One loan to compare: its standard and with-extra versions, plus labels for the card and table.
-    `side` is -1 / 0 / +1 for below / equal to / above your own loan (it sets the line colour)."""
+    `side` is -1 / 0 / +1 for below / equal to / above your own loan (it sets the line colour).
+    Term, payment frequency and extra payment (%) default to the sidebar's."""
     case_years = years if case_years is None else case_years
-    case_standard, case_loan = build_loans(case_principal, case_years, case_rate, per_year, extra_percent)
+    case_per_year = per_year if case_per_year is None else case_per_year
+    case_extra_percent = extra_percent if case_extra_percent is None else case_extra_percent
+    case_standard, case_loan = build_loans(case_principal, case_years, case_rate, case_per_year, case_extra_percent)
     return {
         "card_title": card_title,
+        "per_year": case_per_year,
+        "period": next(name for m, name in FREQUENCIES.values() if m == case_per_year),
         "is_yours": side == 0,
         "side": side,
         "table_label": table_label,
@@ -290,8 +305,9 @@ def scenario_colours(cases: list[dict]) -> list[str]:
     return below + middle + above
 
 
-def scenarios_chart(cases: list[dict]) -> alt.LayerChart:
-    """One line per scenario: the balance with the extra payment. Your own loan is drawn thicker."""
+def scenarios_chart(cases: list[dict], measure: str = "Balance") -> alt.LayerChart:
+    """One line per scenario, with the extra payment: the outstanding balance (measure="Balance") or
+    the total interest paid so far (measure="Interest"). Your own loan is drawn thicker."""
     frames = []
     for case in cases:
         points = balance_points(case["loan"], case["table_label"])
@@ -304,10 +320,11 @@ def scenarios_chart(cases: list[dict]) -> alt.LayerChart:
                        scale=alt.Scale(domain=order, range=scenario_colours(cases)),
                        legend=alt.Legend(orient="top", direction="horizontal"))
     width = alt.condition(alt.datum.Yours, alt.value(3.5), alt.value(1.75))
-    x_max = max(max(case["loan"].number_of_years, case["n_payments"] / per_year) for case in cases)
+    x_max = max(max(case["loan"].number_of_years, case["n_payments"] / case["per_year"]) for case in cases)
     x = alt.X("Year:Q", title="Years", scale=alt.Scale(domain=[0, x_max], nice=False),
               axis=alt.Axis(grid=False, tickMinStep=1))
-    y = alt.Y("Balance:Q", title="Outstanding balance (R)", axis=alt.Axis(format="~s", gridOpacity=0.3))
+    y_title = "Outstanding balance (R)" if measure == "Balance" else "Total interest paid so far (R)"
+    y = alt.Y(f"{measure}:Q", title=y_title, axis=alt.Axis(format="~s", gridOpacity=0.3))
 
     lines = alt.Chart(data).mark_line().encode(x=x, y=y, color=colour, strokeWidth=width, detail="Loan:N")
 
@@ -323,7 +340,7 @@ def scenarios_chart(cases: list[dict]) -> alt.LayerChart:
             tooltip=[
                 alt.Tooltip("Loan:N", title="Scenario"),
                 alt.Tooltip("Year:Q", format=".2f", title="Year"),
-                alt.Tooltip("Balance:Q", format=",.2f", title="Balance (R)"),
+                alt.Tooltip(f"{measure}:Q", format=",.2f", title=y_title),
             ],
         )
         .transform_filter(hover)
@@ -339,7 +356,7 @@ def scenario_details(case: dict):
         left, right = st.columns([2, 1])
         with left:
             chart = balance_chart(balance_data(case["standard"], case_loan), COLOURS[mode],
-                                  height=320, x_max=max(case_loan.number_of_years, case["n_payments"] / per_year))
+                                  height=320, x_max=max(case_loan.number_of_years, case["n_payments"] / case["per_year"]))
             st.altair_chart(chart, width="stretch")
         with right:
             value, explanation = per_rand_text(case_loan, case["standard"])
@@ -350,43 +367,83 @@ def scenario_details(case: dict):
             st.caption(explanation)
             saved = case["n_standard"] - case["n_payments"]
             st.markdown(
-                f"You pay: **{rands(case_loan.actual_payment)}** per {period} "
+                f"You pay: **{rands(case_loan.actual_payment)}** per {case['period']} "
                 f"(standard instalment {rands(case_loan.payment_size())})  \n"
-                f"Paid off in: **{years_and_months(case['n_payments'], per_year)}**"
-                + (f" ({years_and_months(saved, per_year)} sooner)" if saved else "") + "  \n"
+                f"Paid off in: **{years_and_months(case['n_payments'], case['per_year'])}**"
+                + (f" ({years_and_months(saved, case['per_year'])} sooner)" if saved else "") + "  \n"
                 f"Interest saved: **{rands(case_loan.interest_saved())}**"
             )
 
 
-def show_comparison(cases: list[dict], label_column: str):
-    """One combined chart of all scenarios, the summary table, then details for a chosen scenario."""
-    st.subheader("Outstanding balance")
+def interest_headlines(cases: list[dict]):
+    """A figure per scenario: its total interest, and how much more or less that is than the reference
+    scenario (yours, or the last one if yours isn't among them)."""
+    reference = next((case for case in cases if case["is_yours"]), cases[-1])
+    reference_interest = reference["loan"].total_interest()
+    name = "yours" if reference["is_yours"] else reference["table_label"].lower()
+    others = [case for case in cases if case is not reference]
+    for column, case in zip(st.columns(len(others)), others):
+        difference = case["loan"].total_interest() - reference_interest
+        more_or_less = "more" if difference > 0 else "less"
+        column.metric(
+            case["table_label"],
+            rands(case["loan"].total_interest()),
+            delta=f"{rands(abs(difference))} {more_or_less} than {name}",
+            delta_color="inverse",          # more interest is bad: red; less is good: green
+            delta_arrow="up" if difference > 0 else "down",
+        )
+    st.caption(f"Total interest for each, compared with {name} ({rands(reference_interest)}).")
+
+
+def show_comparison(cases: list[dict], label_column: str, measure: str = "Balance"):
+    """One combined chart of all scenarios (with headline figures first when comparing interest),
+    the summary table, then details for a chosen scenario."""
+    if measure == "Interest":
+        st.subheader("Total interest")
+        interest_headlines(cases)
+        st.subheader("Total interest paid so far")
+        what = "the interest paid so far"
+    else:
+        st.subheader("Outstanding balance")
+        what = "the balances"
     yours_colour = "white" if mode == "dark" else "black"
     if any(case["is_yours"] for case in cases):
         st.caption(f"Your own loan is the thick {yours_colour} line. Blue lines are below yours, red lines "
-                   "above, darker the further away. Hover over the chart to read off the balances.")
+                   f"above, darker the further away. Hover over the chart to read off {what}.")
     else:
         st.caption("Blue lines are below your own loan, red lines above, darker the further away. "
-                   "Hover over the chart to read off the balances.")
-    st.altair_chart(scenarios_chart(cases), width="stretch")
+                   f"Hover over the chart to read off {what}.")
+    st.altair_chart(scenarios_chart(cases, measure), width="stretch")
 
     st.subheader("Summary")
+    # With mixed payment frequencies, "per month" would be wrong for some rows: label per payment
+    # instead, and add a per-year column so the amounts can be compared.
+    mixed = len({case["per_year"] for case in cases}) > 1
+    per = "payment" if mixed else period
     rows = []
     for case in cases:
         case_loan = case["loan"]
-        rows.append({
+        row = {
             label_column: case["table_label"],
             "Loan amount": case_loan.principal_amount,
             "Interest rate": f"{case_loan.nominal_rate * 100:.2f}%",
-            f"Standard instalment per {period}": case_loan.payment_size(),
-            f"You pay per {period}": case_loan.actual_payment,
-            "Paid off in": years_and_months(case["n_payments"], per_year),
+        }
+        if mixed:
+            effective = (1 + case_loan.nominal_rate / case["per_year"]) ** case["per_year"] - 1
+            row["Effective annual rate"] = f"{effective * 100:.2f}%"
+        row[f"Standard instalment per {per}"] = case_loan.payment_size()
+        row[f"You pay per {per}"] = case_loan.actual_payment
+        if mixed:
+            row["You pay per year"] = case_loan.actual_payment * case["per_year"]
+        rows.append(row)
+        row.update({
+            "Paid off in": years_and_months(case["n_payments"], case["per_year"]),
             "Total interest": case_loan.total_interest(),
             "Interest saved": case_loan.interest_saved(),
             "Repaid per R1 borrowed": case_loan.repaid_per_rand_borrowed(),
             "Saved per R1 extra": case_loan.interest_saved_per_rand_extra(),
         })
-    money = ["Loan amount", f"Standard instalment per {period}", f"You pay per {period}",
+    money = ["Loan amount", f"Standard instalment per {per}", f"You pay per {per}", "You pay per year",
              "Total interest", "Interest saved",
              "Repaid per R1 borrowed", "Saved per R1 extra"]
     st.dataframe(
@@ -484,11 +541,70 @@ def compare_terms_page():
     show_comparison(cases, "Term")
 
 
+COMPARE_FREQUENCIES = ["Annually", "Twice a year", "Quarterly", "Monthly"]   # least to most frequent
+
+
+def compare_frequencies_page():
+    back_button()
+    st.title("Compare payment frequencies")
+    effective = (1 + rate / per_year) ** per_year - 1
+    st.caption(f"The same loan amount ({rands(principal)}), term ({years} years) and extra payment "
+               f"({extra_percent:g}% of each frequency's own standard instalment), paid annually, twice a year, "
+               f"quarterly or monthly.")
+    st.caption(f"To compare fairly, every frequency is charged the **same effective annual rate** as your loan: "
+               f"{effective * 100:.2f}% (your {rate_percent:.2f}% compounded {frequency.lower()}). Each frequency "
+               f"gets the nominal rate that matches it, so the only difference is how often you pay: paying more "
+               f"often reduces the balance sooner, so less interest builds up. The balance lines would sit almost "
+               f"on top of each other, so this page compares the interest instead.")
+    st.caption(STAT_EXPLANATION)
+    if frequency not in COMPARE_FREQUENCIES:
+        st.caption(f"Your frequency ({frequency.lower()}) isn't one of the four, so no line is highlighted as yours.")
+
+    cases = []
+    for name in COMPARE_FREQUENCIES:
+        m, _ = FREQUENCIES[name]
+        nominal = m * ((1 + effective) ** (1 / m) - 1)    # nominal rate, compounded m times a year
+        side = (m > per_year) - (m < per_year)
+        title = f"{name}" + (" (your frequency)" if side == 0 else "")
+        cases.append(make_case(title, name, principal, nominal, side=side, case_per_year=m))
+
+    show_comparison(cases, "Frequency", measure="Interest")
+
+
+COMPARE_EXTRAS = [0.0, 5.0, 10.0, 20.0, 30.0, 50.0]   # % of the standard instalment
+
+
+def compare_extras_page():
+    back_button()
+    st.title("Compare different extra payments")
+    st.caption(f"The same loan amount ({rands(principal)}), rate ({rate_percent:.2f}%), term ({years} years) and "
+               f"frequency, with an extra payment of 0% to 50% of the standard instalment "
+               f"({rands(loan.payment_size())} per {period}) added to every payment. Your own extra "
+               f"({extra_percent:g}%) is always included. The standard instalment is the same in every scenario: "
+               f"only the extra changes, so a bigger extra pays the loan off sooner.")
+    st.caption(STAT_EXPLANATION + " The 0% line is the loan with no extra payment.")
+
+    percents = sorted(set(COMPARE_EXTRAS) | {extra_percent})
+    cases = []
+    for pct in percents:
+        side = (pct > extra_percent) - (pct < extra_percent)
+        extra_amount = rands(loan.payment_size() * pct / 100)
+        title = f"{pct:g}% extra: {extra_amount} per {period}" if pct else "No extra payment"
+        title += " (your extra)" if side == 0 else ""
+        cases.append(make_case(title, f"{pct:g}% extra", principal, rate, side=side, case_extra_percent=pct))
+
+    show_comparison(cases, "Extra payment")
+
+
 if st.session_state.page == "compare":
     compare_page()
 elif st.session_state.page == "compare_rates":
     compare_rates_page()
 elif st.session_state.page == "compare_terms":
     compare_terms_page()
+elif st.session_state.page == "compare_frequencies":
+    compare_frequencies_page()
+elif st.session_state.page == "compare_extras":
+    compare_extras_page()
 else:
     calculator_page()
