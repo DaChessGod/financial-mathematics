@@ -1,25 +1,25 @@
-# Home loan calculator (mini project)
+# Bond calculator
 
 A calculator for South African home loans. Enter a loan and see the instalment, how much sooner extra
 payments pay it off, how much interest they save, and the full repayment schedule. Four comparison
 pages show what changes with a different loan amount, interest rate, term or payment frequency.
 
-- `home_loan_calculator.py`: the `Loan` class with all the maths (payments, schedule, extra payments,
+- `loan.py`: the `Loan` class with all the maths (payments, schedule, extra payments,
   interest saved).
 - `app.py`: the Streamlit web page. It only displays results from `Loan`.
 - `AI_LOG.md`: how AI was used in this project.
 
-**Design choice:** I wrote a new `Loan` class in this folder instead of extending the course's
-`finmaths.loans.Loan`, because I wanted to build the whole project myself from scratch, with monthly
-(or any) payment frequency and extra payments designed in from the start.
+**Design:** all the maths lives in the `Loan` class, written from scratch with any payment frequency
+and extra payments built in from the start. The web page never calculates anything itself: every
+number on it comes from the class.
 
 ## How to run it
 
-From the `day2_finmaths` folder, with the virtual environment active:
+From the repository root, ideally in a virtual environment:
 
 ```
 pip install -r requirements.txt
-cd Mini_project
+cd bond-calculator
 streamlit run app.py
 ```
 
@@ -79,5 +79,5 @@ Other simplifications:
   over 20 years. The interest rate comparison page shows the effect of a different rate, but not a change
   partway through.
 - **Payments at the end of each period** (in arrears), and no once-off lump-sum payments.
-- **No automated tests** for `home_loan_calculator.py`. The results were checked by running cases by hand
+- **No automated tests** for `loan.py`. The results were checked by running cases by hand
   and against independent formulas (see `AI_LOG.md`).

@@ -1,13 +1,13 @@
 """Home loan calculator: a Streamlit page on top of the Loan class.
 
-Run it from the Mini_project folder:
+Run it from the bond-calculator folder:
     streamlit run app.py
 """
 import altair as alt
 import pandas as pd
 import streamlit as st
 
-from home_loan_calculator import Loan
+from loan import Loan
 
 # Payment frequency: label -> (payments per year, name of one period)
 FREQUENCIES = {
