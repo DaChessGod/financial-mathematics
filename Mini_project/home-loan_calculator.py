@@ -69,6 +69,13 @@ class Loan:
                           })
         return(schedule)
 
+#Calculates the number of payments to pay off the loan with a specific payment_size
+    def number_of_payments(self, payment_size:float = None): 
+        schedule = self.specified_schedule(payment_size)
+        return(len(schedule))
+
+
+
 
 
 
